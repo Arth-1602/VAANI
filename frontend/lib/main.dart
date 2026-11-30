@@ -1,28 +1,39 @@
 import 'package:flutter/material.dart';
 
 import 'screens/home_screen.dart';
+import 'services/speech_recognition_service.dart';
+import 'services/tts_service.dart';
+import 'services/vaani_app_state.dart';
 import 'utils/constants.dart';
+import 'utils/theme.dart';
 
 void main() {
-  runApp(const VaaniApp());
+  runApp(VaaniApp());
 }
 
 class VaaniApp extends StatelessWidget {
-  const VaaniApp({super.key});
+  VaaniApp({
+    super.key,
+    VaaniAppState? appState,
+    this.speechService,
+    this.ttsService,
+  }) : _appState = appState ?? VaaniAppState();
+
+  final VaaniAppState _appState;
+  final SpeechRecognitionService? speechService;
+  final TtsService? ttsService;
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: AppConstants.appName,
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF1A56DB),
-          brightness: Brightness.light,
-        ),
-        useMaterial3: true,
+      theme: VaaniTheme.light(),
+      home: HomeScreen(
+        appState: _appState,
+        speechService: speechService,
+        ttsService: ttsService,
       ),
-      home: const HomeScreen(),
     );
   }
 }

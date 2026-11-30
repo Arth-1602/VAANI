@@ -16,6 +16,19 @@ class Settings(BaseSettings):
     allowed_origins: str = "http://localhost,http://127.0.0.1"
     supported_languages: str = "hi,en"
 
+    # Translation provider settings
+    translation_provider: str = "bhashini"
+    translation_timeout_seconds: float = 15.0
+
+    # BHASHINI ULCA credentials (loaded from environment / .env)
+    bhashini_user_id: str = ""
+    bhashini_ulca_api_key: str = ""
+    bhashini_inference_api_key: str = ""
+    bhashini_pipeline_id: str = "64392f96daac500b55c543cd"
+
+    # Local IndicTrans2 settings
+    indictrans2_device: str = "cpu"
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
