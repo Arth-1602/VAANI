@@ -93,7 +93,7 @@ class TtsStatusBar extends StatelessWidget {
               Expanded(
                 child: Text(text, style: theme.textTheme.bodySmall),
               ),
-              if (trailing != null) trailing,
+              ?trailing,
             ],
           ),
         ),

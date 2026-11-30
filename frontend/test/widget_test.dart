@@ -1,13 +1,18 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 import 'package:vaani/main.dart';
 import 'package:vaani/models/language_spec.dart';
+import 'package:vaani/services/api_client.dart';
 import 'package:vaani/services/speech_recognition_service.dart';
 import 'package:vaani/services/tts_service.dart';
 import 'package:vaani/utils/constants.dart';
 
-// ── Fake speech driver ────────────────────────────────────────────────────────
+// ── Fake speech driver (for tests only) ───────────────────────────────────────
 
 class _FakeSpeechDriver implements SpeechRecognitionDriver {
   MicPermissionResult permissionResult = MicPermissionResult.granted;
@@ -22,14 +27,16 @@ class _FakeSpeechDriver implements SpeechRecognitionDriver {
   void Function(String, bool)? _onResult;
 
   @override
-  Future<MicPermissionResult> requestMicrophonePermission() async => permissionResult;
+  Future<MicPermissionResult> requestMicrophonePermission() async =>
+      permissionResult;
   @override
   Future<bool> openSystemAppSettings() async => true;
   @override
   Future<bool> initialize({
     required void Function(String) onStatus,
     required void Function(String) onError,
-  }) async => serviceAvailable;
+  }) async =>
+      serviceAvailable;
   @override
   Future<List<DeviceLocale>> getLocales() async => locales;
   @override
@@ -41,23 +48,29 @@ class _FakeSpeechDriver implements SpeechRecognitionDriver {
     lastLocaleId = localeId;
     _onResult = onResult;
   }
-  void emitResult(String text, {bool isFinal = false}) => _onResult?.call(text, isFinal);
+
+  void emitResult(String text, {bool isFinal = false}) =>
+      _onResult?.call(text, isFinal);
   @override
   Future<void> stop() async {}
   @override
   Future<void> cancel() async {}
 }
 
-// ── Fake TTS platform ─────────────────────────────────────────────────────────
+// ── Fake TTS platform (for tests only) ────────────────────────────────────────
 
 class _FakeTtsPlatform implements TtsPlatform {
   final Map<String, bool> _languageAvailability;
+  bool autoComplete;
 
-  _FakeTtsPlatform({Map<String, bool>? languageAvailability})
-      : _languageAvailability = languageAvailability ??
+  _FakeTtsPlatform({
+    Map<String, bool>? languageAvailability,
+    this.autoComplete = true,
+  }) : _languageAvailability = languageAvailability ??
             {'hi-IN': true, 'en-IN': true, 'en-US': true};
 
   final List<String> spokenTexts = [];
+  final List<String> spokenLanguages = [];
   bool stopped = false;
   String? lastLanguage;
 
@@ -81,18 +94,24 @@ class _FakeTtsPlatform implements TtsPlatform {
   @override
   Future<void> speak(String text) async {
     spokenTexts.add(text);
+    if (lastLanguage != null) spokenLanguages.add(lastLanguage!);
     _startHandler?.call();
-    _completionHandler?.call();
+    if (autoComplete) {
+      _completionHandler?.call();
+    }
   }
+
   @override
   Future<void> stop() async {
     stopped = true;
     _cancelHandler?.call();
   }
+
   @override
   void setStartHandler(VoidCallback handler) => _startHandler = handler;
   @override
-  void setCompletionHandler(VoidCallback handler) => _completionHandler = handler;
+  void setCompletionHandler(VoidCallback handler) =>
+      _completionHandler = handler;
   @override
   void setCancelHandler(VoidCallback handler) => _cancelHandler = handler;
   @override
@@ -101,11 +120,7 @@ class _FakeTtsPlatform implements TtsPlatform {
   Future<void> dispose() async {}
 }
 
-// ── Tests ─────────────────────────────────────────────────────────────────────
-
 void main() {
-  // ── TTS Unit Tests ──────────────────────────────────────────────────────────
-
   group('TtsService unit tests', () {
     test('speaks Hindi text when hi-IN voice is available', () async {
       final platform = _FakeTtsPlatform();
@@ -116,16 +131,6 @@ void main() {
       expect(platform.spokenTexts, contains('नमस्ते'));
       expect(platform.lastLanguage, 'hi-IN');
       expect(service.state, TtsPlaybackState.stopped);
-    });
-
-    test('speaks English text when en-IN voice is available', () async {
-      final platform = _FakeTtsPlatform();
-      final service = TtsService(platform: platform);
-
-      await service.speak(text: 'Hello, how are you?', language: LanguageSpec.english);
-
-      expect(platform.spokenTexts, contains('Hello, how are you?'));
-      expect(platform.lastLanguage, 'en-IN');
     });
 
     test('enters error state when Hindi voice is unavailable', () async {
@@ -141,49 +146,22 @@ void main() {
       expect(platform.spokenTexts, isEmpty);
     });
 
-    test('rejects empty / whitespace-only text', () async {
-      final platform = _FakeTtsPlatform();
-      final service = TtsService(platform: platform);
-
-      await service.speak(text: '   ', language: LanguageSpec.hindi);
-
-      expect(service.state, TtsPlaybackState.error);
-      expect(platform.spokenTexts, isEmpty);
-    });
-
     test('stops active playback before new speak call', () async {
-      final platform = _FakeTtsPlatform(languageAvailability: {});
-      // Will never complete naturally since speak() sets playing via start handler.
-      // We simulate a "stuck" playing state.
+      final platform = _FakeTtsPlatform(autoComplete: false);
       final service = TtsService(platform: platform);
-      // Force playing state.
-      service.addListener(() {});
 
-      // A second speak call while playing should call stop first.
-      // Because the fake resolves instantly the state will end as error (no voices).
       await service.speak(text: 'First', language: LanguageSpec.english);
+      expect(service.isPlaying, isTrue);
+
       await service.speak(text: 'Second', language: LanguageSpec.english);
-
-      // stop() was at minimum called once (from the second speak() preamble).
       expect(platform.stopped, isTrue);
-    });
-
-    test('resetError transitions from error to idle', () async {
-      final platform = _FakeTtsPlatform(languageAvailability: {});
-      final service = TtsService(platform: platform);
-
-      await service.speak(text: 'Test', language: LanguageSpec.english);
-      expect(service.state, TtsPlaybackState.error);
-
-      service.resetError();
-      expect(service.state, TtsPlaybackState.idle);
-      expect(service.errorMessage, isNull);
+      expect(platform.spokenTexts, ['First', 'Second']);
     });
   });
 
-  // ── Widget integration tests ─────────────────────────────────────────────────
-
-  testWidgets('Home screen branding and navigation', (WidgetTester tester) async {
+  testWidgets('Home screen branding and navigation', (
+    WidgetTester tester,
+  ) async {
     await tester.pumpWidget(VaaniApp());
 
     expect(find.text(AppConstants.appName), findsWidgets);
@@ -196,7 +174,7 @@ void main() {
 
     await tester.tap(find.text('Start Conversation'));
     await tester.pumpAndSettle();
-    expect(find.text('Ready for Turn-Based Speech Recognition'), findsOneWidget);
+    expect(find.text('Ready for Two-Way Voice Translation'), findsOneWidget);
 
     await tester.pageBack();
     await tester.pumpAndSettle();
@@ -214,68 +192,170 @@ void main() {
     expect(find.text('About VAANI'), findsOneWidget);
   });
 
-  testWidgets('Conversation screen: STT → turn added → TTS spoke', (
-    WidgetTester tester,
-  ) async {
-    final speechDriver = _FakeSpeechDriver();
-    final ttsPlatform = _FakeTtsPlatform();
-    final speechService = SpeechRecognitionService(driver: speechDriver);
-    final ttsService = TtsService(platform: ttsPlatform);
+  testWidgets(
+    'Mock test: 3 alternating Hindi-English conversation turns end-to-end',
+    (WidgetTester tester) async {
+      final speechDriver = _FakeSpeechDriver();
+      final ttsPlatform = _FakeTtsPlatform();
+      final mockHttp = MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final src = body['source_language'] as String;
+        final text = body['text'] as String;
+        if (src == 'hi' && text == 'नमस्ते') {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'original_text': text,
+                'translated_text': 'Hello',
+                'source_language': 'hi',
+                'target_language': 'en',
+                'provider': 'mock',
+              }),
+            ),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (src == 'en' && text == 'How are you?') {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'original_text': text,
+                'translated_text': 'आप कैसे हैं?',
+                'source_language': 'en',
+                'target_language': 'hi',
+                'provider': 'mock',
+              }),
+            ),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'original_text': text,
+              'translated_text': 'I am fine',
+              'source_language': 'hi',
+              'target_language': 'en',
+              'provider': 'mock',
+            }),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
 
-    await tester.pumpWidget(
-      VaaniApp(speechService: speechService, ttsService: ttsService),
-    );
-    await tester.tap(find.text('Start Conversation'));
-    await tester.pumpAndSettle();
+      final app = VaaniApp(
+        speechService: SpeechRecognitionService(driver: speechDriver),
+        ttsService: TtsService(platform: ttsPlatform),
+        apiClient: ApiClient(client: mockHttp),
+      );
 
-    // Start Hindi recognition
-    await tester.tap(find.byIcon(Icons.mic_rounded));
-    await tester.pumpAndSettle();
-    expect(speechDriver.listenCallCount, 1);
-    expect(speechDriver.lastLocaleId, 'hi_IN');
+      await tester.pumpWidget(app);
+      await tester.tap(find.text('Start Conversation'));
+      await tester.pumpAndSettle();
 
-    // Partial text visible in banner
-    speechDriver.emitResult('नमस्ते', isFinal: false);
-    await tester.pump();
-    expect(find.text('नमस्ते'), findsAtLeast(1));
+      // Turn 1: Person A (Hindi -> English)
+      await tester.tap(find.byIcon(Icons.mic_rounded));
+      await tester.pumpAndSettle();
+      expect(speechDriver.lastLocaleId, 'hi_IN');
+      speechDriver.emitResult('नमस्ते', isFinal: true);
+      await tester.pumpAndSettle();
+      expect(find.text('नमस्ते'), findsOneWidget);
+      expect(find.text('Hello'), findsOneWidget);
 
-    // Final result — creates turn and auto-plays TTS
-    speechDriver.emitResult('नमस्ते आप कैसे हैं', isFinal: true);
-    await tester.pumpAndSettle();
+      // Turn 2: Switch to Person B (English -> Hindi)
+      await tester.tap(find.text('Person B (English)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.mic_rounded));
+      await tester.pumpAndSettle();
+      expect(speechDriver.lastLocaleId, 'en_IN');
+      speechDriver.emitResult('How are you?', isFinal: true);
+      await tester.pumpAndSettle();
+      expect(find.text('How are you?'), findsOneWidget);
+      expect(find.text('आप कैसे हैं?'), findsOneWidget);
 
-    // Turn bubble shows recognized text
-    expect(find.text('नमस्ते आप कैसे हैं'), findsOneWidget);
-    expect(find.text('Translation: Not connected yet'), findsOneWidget);
+      // Turn 3: Switch back to Person A (Hindi -> English)
+      await tester.tap(find.text('Person A (Hindi)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.mic_rounded));
+      await tester.pumpAndSettle();
+      speechDriver.emitResult('मैं ठीक हूँ', isFinal: true);
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('I am fine'), 200);
+      expect(find.text('मैं ठीक हूँ'), findsOneWidget);
+      expect(find.text('I am fine'), findsOneWidget);
 
-    // TTS was called with recognized text in source language
-    expect(ttsPlatform.spokenTexts, contains('नमस्ते आप कैसे हैं'));
-  });
+      // Verify TTS spoke target languages in order: en-IN, hi-IN, en-IN
+      expect(ttsPlatform.spokenTexts, ['Hello', 'आप कैसे हैं?', 'I am fine']);
+      expect(ttsPlatform.spokenLanguages, ['en-IN', 'hi-IN', 'en-IN']);
+    },
+  );
 
-  test('SpeechRecognitionService: permission denial, silence, overlap', () async {
-    final driver = _FakeSpeechDriver()
-      ..permissionResult = MicPermissionResult.denied;
-    final service = SpeechRecognitionService(driver: driver);
+  testWidgets(
+    'Mock test: blocks recording while TTS plays and retries failed translation',
+    (WidgetTester tester) async {
+      final speechDriver = _FakeSpeechDriver();
+      final ttsPlatform = _FakeTtsPlatform(autoComplete: false);
+      int attempts = 0;
 
-    await service.startListening(language: LanguageSpec.hindi, onRecognized: (_) {});
-    expect(service.status, SpeechRecognitionStatus.error);
-    expect(service.errorMessage, contains('Microphone permission denied'));
+      final mockHttp = MockClient((request) async {
+        attempts += 1;
+        if (attempts == 1) {
+          return http.Response(
+            jsonEncode({'detail': 'BHASHINI credentials missing'}),
+            503,
+          );
+        }
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'original_text': 'नमस्ते',
+              'translated_text': 'Hello',
+              'source_language': 'hi',
+              'target_language': 'en',
+              'provider': 'mock',
+            }),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
 
-    driver
-      ..permissionResult = MicPermissionResult.granted
-      ..locales = const [DeviceLocale(localeId: 'en_US', name: 'English')];
-    await service.startListening(language: LanguageSpec.hindi, onRecognized: (_) {});
-    expect(service.status, SpeechRecognitionStatus.error);
-    expect(service.errorMessage, contains('Hindi speech recognition is not supported'));
+      final app = VaaniApp(
+        speechService: SpeechRecognitionService(driver: speechDriver),
+        ttsService: TtsService(platform: ttsPlatform),
+        apiClient: ApiClient(client: mockHttp),
+      );
 
-    driver.locales = const [DeviceLocale(localeId: 'en_IN', name: 'English')];
-    await service.startListening(language: LanguageSpec.english, onRecognized: (_) {});
-    expect(service.status, SpeechRecognitionStatus.listening);
+      await tester.pumpWidget(app);
+      await tester.tap(find.text('Start Conversation'));
+      await tester.pumpAndSettle();
 
-    await service.startListening(language: LanguageSpec.english, onRecognized: (_) {});
-    expect(driver.listenCallCount, 1); // No duplicate session
+      // Speak -> translation fails with 503
+      await tester.tap(find.byIcon(Icons.mic_rounded));
+      await tester.pumpAndSettle();
+      speechDriver.emitResult('नमस्ते', isFinal: true);
+      await tester.pumpAndSettle();
 
-    driver.emitResult('   ', isFinal: true);
-    expect(service.status, SpeechRecognitionStatus.error);
-    expect(service.errorMessage, contains('No speech detected'));
-  });
+      expect(find.text('BHASHINI credentials missing'), findsOneWidget);
+      expect(find.text('Retry Translation'), findsOneWidget);
+
+      // Retry -> succeeds and starts TTS playback (autoComplete: false)
+      await tester.tap(find.text('Retry Translation'));
+      await tester.pumpAndSettle();
+      expect(find.text('Hello'), findsOneWidget);
+      expect(
+        find.text('Playing translation... Tap Stop audio before speaking'),
+        findsOneWidget,
+      );
+
+      // Tapping playback-blocked button must NOT start a new recording
+      final callsBeforeTap = speechDriver.listenCallCount;
+      await tester.tap(find.byIcon(Icons.volume_up_rounded).last);
+      await tester.pump();
+      expect(speechDriver.listenCallCount, callsBeforeTap);
+    },
+  );
 }

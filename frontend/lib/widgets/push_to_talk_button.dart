@@ -10,6 +10,8 @@ class PushToTalkButton extends StatelessWidget {
     required this.activeLanguageName,
     required this.onPressStart,
     required this.onPressEnd,
+    this.isBlockedByPlayback = false,
+    this.isTranslating = false,
   });
 
   final SpeechRecognitionStatus status;
@@ -17,13 +19,17 @@ class PushToTalkButton extends StatelessWidget {
   final String activeLanguageName;
   final VoidCallback onPressStart;
   final VoidCallback onPressEnd;
+  final bool isBlockedByPlayback;
+  final bool isTranslating;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isListening = status == SpeechRecognitionStatus.listening;
     final isBusy = status == SpeechRecognitionStatus.initializing ||
-        status == SpeechRecognitionStatus.processing;
+        status == SpeechRecognitionStatus.processing ||
+        isTranslating ||
+        isBlockedByPlayback;
 
     final Color buttonColor;
     final IconData icon;
@@ -34,6 +40,14 @@ class PushToTalkButton extends StatelessWidget {
       icon = Icons.stop_rounded;
       helperText =
           'Listening ($activeSpeakerLabel • $activeLanguageName)... Tap or release to stop';
+    } else if (isBlockedByPlayback) {
+      buttonColor = theme.colorScheme.outline;
+      icon = Icons.volume_up_rounded;
+      helperText = 'Playing translation... Tap Stop audio before speaking';
+    } else if (isTranslating) {
+      buttonColor = theme.colorScheme.secondary;
+      icon = Icons.translate_rounded;
+      helperText = 'Translating...';
     } else if (status == SpeechRecognitionStatus.initializing) {
       buttonColor = theme.colorScheme.secondary;
       icon = Icons.hourglass_top_rounded;
@@ -70,7 +84,7 @@ class PushToTalkButton extends StatelessWidget {
             height: 88,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: isBusy ? buttonColor.withValues(alpha: 0.7) : buttonColor,
+              color: isBusy ? buttonColor.withValues(alpha: 0.65) : buttonColor,
               boxShadow: [
                 BoxShadow(
                   color: buttonColor.withValues(alpha: isListening ? 0.35 : 0.2),

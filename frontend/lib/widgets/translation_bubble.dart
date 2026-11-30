@@ -10,12 +10,14 @@ class TranslationBubble extends StatelessWidget {
     required this.isPersonA,
     required this.isPlayingAudio,
     required this.onReplayAudio,
+    this.onRetryTranslation,
   });
 
   final ConversationTurn turn;
   final bool isPersonA;
   final bool isPlayingAudio;
   final VoidCallback onReplayAudio;
+  final VoidCallback? onRetryTranslation;
 
   @override
   Widget build(BuildContext context) {
@@ -23,9 +25,10 @@ class TranslationBubble extends StatelessWidget {
     final alignment = isPersonA ? Alignment.centerLeft : Alignment.centerRight;
     final hasTranslation =
         turn.translatedText != null && turn.translatedText!.trim().isNotEmpty;
-    final targetLang = LanguageSpec.mvpLanguages
-        .firstWhere((l) => l.code == turn.targetLanguageCode,
-            orElse: () => LanguageSpec.english);
+    final targetLang = LanguageSpec.mvpLanguages.firstWhere(
+      (l) => l.code == turn.targetLanguageCode,
+      orElse: () => LanguageSpec.english,
+    );
 
     return Align(
       alignment: alignment,
@@ -40,7 +43,6 @@ class TranslationBubble extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Header row
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -57,7 +59,7 @@ class TranslationBubble extends StatelessWidget {
                       visualDensity: VisualDensity.compact,
                       tooltip: hasTranslation
                           ? 'Replay ${targetLang.displayName} audio'
-                          : 'No translation to replay',
+                          : 'Translation not available',
                       onPressed: hasTranslation ? onReplayAudio : null,
                       icon: Icon(
                         isPlayingAudio
@@ -74,27 +76,66 @@ class TranslationBubble extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 6),
-                // Original recognized text
                 Text(
                   turn.originalText,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
+                  style: theme.textTheme.bodyLarge?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
                   ),
                 ),
                 const Divider(height: 16),
-                // Translated text
-                Text(
-                  hasTranslation
-                      ? turn.translatedText!
-                      : 'Translation: Not connected yet',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: hasTranslation
-                        ? theme.colorScheme.onSurface
-                        : theme.colorScheme.onSurfaceVariant,
-                    fontStyle:
-                        hasTranslation ? FontStyle.normal : FontStyle.italic,
+                if (turn.isTranslating)
+                  Row(
+                    children: [
+                      const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Translating to ${targetLang.displayName}...',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontStyle: FontStyle.italic,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  )
+                else if (turn.translationError != null)
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        turn.translationError!,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.error,
+                        ),
+                      ),
+                      if (onRetryTranslation != null) ...[
+                        const SizedBox(height: 6),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: onRetryTranslation,
+                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          label: const Text('Retry Translation'),
+                        ),
+                      ],
+                    ],
+                  )
+                else
+                  Text(
+                    hasTranslation ? turn.translatedText! : 'No translation',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                ),
               ],
             ),
           ),

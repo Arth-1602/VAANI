@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../services/api_client.dart';
 import '../services/speech_recognition_service.dart';
 import '../services/tts_service.dart';
 import '../services/vaani_app_state.dart';
@@ -16,11 +17,13 @@ class HomeScreen extends StatelessWidget {
     required this.appState,
     this.speechService,
     this.ttsService,
+    this.apiClient,
   });
 
   final VaaniAppState appState;
   final SpeechRecognitionService? speechService;
   final TtsService? ttsService;
+  final ApiClient? apiClient;
 
   @override
   Widget build(BuildContext context) {
@@ -132,6 +135,7 @@ class HomeScreen extends StatelessWidget {
                             appState: appState,
                             speechService: speechService,
                             ttsService: ttsService,
+                            apiClient: apiClient,
                           ),
                         ),
                       );

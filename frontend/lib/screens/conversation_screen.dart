@@ -2,12 +2,12 @@ import 'package:flutter/material.dart';
 
 import '../models/conversation_turn.dart';
 import '../models/language_spec.dart';
+import '../services/api_client.dart';
 import '../services/speech_recognition_service.dart';
 import '../services/tts_service.dart';
 import '../services/vaani_app_state.dart';
 import '../widgets/language_pair_bar.dart';
 import '../widgets/push_to_talk_button.dart';
-import '../widgets/status_pill.dart';
 import '../widgets/translation_bubble.dart';
 import '../widgets/tts_status_bar.dart';
 
@@ -17,11 +17,13 @@ class ConversationScreen extends StatefulWidget {
     required this.appState,
     this.speechService,
     this.ttsService,
+    this.apiClient,
   });
 
   final VaaniAppState appState;
   final SpeechRecognitionService? speechService;
   final TtsService? ttsService;
+  final ApiClient? apiClient;
 
   @override
   State<ConversationScreen> createState() => _ConversationScreenState();
@@ -30,11 +32,12 @@ class ConversationScreen extends StatefulWidget {
 class _ConversationScreenState extends State<ConversationScreen> {
   late final SpeechRecognitionService _speechService;
   late final TtsService _ttsService;
+  late final ApiClient _apiClient;
   late final bool _ownsSpeechService;
   late final bool _ownsTtsService;
-  bool _isPersonATurn = true;
 
-  /// Track which turn's audio is currently playing, if any.
+  bool _isPersonATurn = true;
+  bool _isTranslating = false;
   String? _playingTurnId;
 
   @override
@@ -44,13 +47,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
     _speechService = widget.speechService ?? SpeechRecognitionService();
     _ownsTtsService = widget.ttsService == null;
     _ttsService = widget.ttsService ?? TtsService();
+    _apiClient = widget.apiClient ??
+        ApiClient(baseUrl: widget.appState.backendUrl);
 
     _ttsService.addListener(_onTtsStateChanged);
   }
 
   void _onTtsStateChanged() {
-    // Clear playing turn badge when playback finishes/stops/errors.
-    if (!_ttsService.isPlaying && _playingTurnId != null) {
+    if (!_ttsService.isPlaying && _playingTurnId != null && mounted) {
       setState(() => _playingTurnId = null);
     }
   }
@@ -71,8 +75,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   void _startSpeechRecognition() {
-    // Stop any TTS audio before recording.
-    if (_ttsService.isPlaying) _ttsService.stop();
+    // Do not start recording while translated audio is playing or translating.
+    if (_ttsService.isBusy || _isTranslating) return;
 
     final sourceLang = _isPersonATurn
         ? widget.appState.personALanguage
@@ -85,37 +89,125 @@ class _ConversationScreenState extends State<ConversationScreen> {
     _speechService.startListening(
       language: sourceLang,
       onRecognized: (recognizedText) {
+        final turnId = DateTime.now().microsecondsSinceEpoch.toString();
         widget.appState.addTurn(
           ConversationTurn(
-            id: DateTime.now().microsecondsSinceEpoch.toString(),
+            id: turnId,
             speakerLabel: speakerLabel,
             sourceLanguageCode: sourceLang.code,
             targetLanguageCode: targetLang.code,
             originalText: recognizedText,
             timestamp: DateTime.now(),
+            isTranslating: true,
           ),
         );
-        // TTS readout of recognized text in source language.
-        // Translation integration will replace this with translated text
-        // once the backend is fully wired into the Flutter client.
-        if (widget.appState.autoPlayAudio) {
-          _speakText(
-            text: recognizedText,
-            language: sourceLang,
-            turnId: null,
-          );
-        }
+        _translateAndSpeakTurn(
+          turnId: turnId,
+          text: recognizedText,
+          sourceLang: sourceLang,
+          targetLang: targetLang,
+        );
       },
     );
   }
 
   void _stopSpeechRecognition() => _speechService.stopListening();
 
+  Future<void> _translateAndSpeakTurn({
+    required String turnId,
+    required String text,
+    required LanguageSpec sourceLang,
+    required LanguageSpec targetLang,
+  }) async {
+    setState(() => _isTranslating = true);
+    _apiClient.updateBaseUrl(widget.appState.backendUrl);
+
+    try {
+      final result = await _apiClient.translate(
+        text: text,
+        sourceLanguage: sourceLang.code,
+        targetLanguage: targetLang.code,
+      );
+
+      if (!mounted) return;
+      widget.appState.updateTurn(
+        turnId,
+        (current) => current.copyWith(
+          translatedText: result.translatedText,
+          clearTranslationError: true,
+          isTranslating: false,
+        ),
+      );
+      setState(() => _isTranslating = false);
+
+      if (widget.appState.autoPlayAudio) {
+        await _speakText(
+          text: result.translatedText,
+          language: targetLang,
+          turnId: turnId,
+        );
+      }
+    } on TranslationApiException catch (e) {
+      if (!mounted) return;
+      widget.appState.updateTurn(
+        turnId,
+        (current) => current.copyWith(
+          translationError: e.message,
+          isTranslating: false,
+        ),
+      );
+      setState(() => _isTranslating = false);
+    } catch (_) {
+      if (!mounted) return;
+      widget.appState.updateTurn(
+        turnId,
+        (current) => current.copyWith(
+          translationError: 'Unexpected error while translating.',
+          isTranslating: false,
+        ),
+      );
+      setState(() => _isTranslating = false);
+    }
+  }
+
+  Future<void> _retryTurnTranslation(ConversationTurn turn) async {
+    if (_isTranslating || _speechService.isBusy) return;
+
+    final sourceLang = LanguageSpec.mvpLanguages.firstWhere(
+      (l) => l.code == turn.sourceLanguageCode,
+      orElse: () => LanguageSpec.hindi,
+    );
+    final targetLang = LanguageSpec.mvpLanguages.firstWhere(
+      (l) => l.code == turn.targetLanguageCode,
+      orElse: () => LanguageSpec.english,
+    );
+
+    widget.appState.updateTurn(
+      turn.id,
+      (current) => current.copyWith(
+        clearTranslationError: true,
+        isTranslating: true,
+      ),
+    );
+
+    await _translateAndSpeakTurn(
+      turnId: turn.id,
+      text: turn.originalText,
+      sourceLang: sourceLang,
+      targetLang: targetLang,
+    );
+  }
+
   Future<void> _speakText({
     required String text,
     required LanguageSpec language,
     required String? turnId,
   }) async {
+    // Ensure STT is not active before playing TTS audio.
+    if (_speechService.isBusy) {
+      await _speechService.cancelListening();
+    }
+    if (!mounted) return;
     setState(() => _playingTurnId = turnId);
     await _ttsService.speak(
       text: text,
@@ -125,27 +217,22 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   Future<void> _replayTurn(ConversationTurn turn) async {
-    // Stop speech recognition first.
-    if (_speechService.status == SpeechRecognitionStatus.listening) {
-      _speechService.cancelListening();
-    }
-    // If already playing this turn, stop instead.
+    if (_speechService.isBusy) return;
+
     if (_playingTurnId == turn.id && _ttsService.isPlaying) {
       await _ttsService.stop();
       return;
     }
 
-    final textToSpeak =
-        (turn.translatedText != null && turn.translatedText!.trim().isNotEmpty)
-            ? turn.translatedText!
-            : turn.originalText;
+    final translated = turn.translatedText?.trim() ?? '';
+    if (translated.isEmpty) return;
 
     final lang = LanguageSpec.mvpLanguages.firstWhere(
       (l) => l.code == turn.targetLanguageCode,
       orElse: () => LanguageSpec.english,
     );
 
-    await _speakText(text: textToSpeak, language: lang, turnId: turn.id);
+    await _speakText(text: translated, language: lang, turnId: turn.id);
   }
 
   @override
@@ -153,7 +240,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final theme = Theme.of(context);
 
     return ListenableBuilder(
-      listenable: Listenable.merge([widget.appState, _speechService, _ttsService]),
+      listenable:
+          Listenable.merge([widget.appState, _speechService, _ttsService]),
       builder: (context, _) {
         final activeLang = _isPersonATurn
             ? widget.appState.personALanguage
@@ -161,27 +249,21 @@ class _ConversationScreenState extends State<ConversationScreen> {
         final activeSpeaker = _isPersonATurn ? 'Person A' : 'Person B';
         final turns = widget.appState.turns;
         final speechStatus = _speechService.status;
+        final isPipelineBusy =
+            _speechService.isBusy || _isTranslating || _ttsService.isBusy;
 
         return Scaffold(
           appBar: AppBar(
             title: const Text('Conversation'),
             actions: [
-              // Global stop-audio button
-              AnimatedSwitcher(
-                duration: const Duration(milliseconds: 160),
-                child: _ttsService.isPlaying
-                    ? IconButton(
-                        key: const ValueKey('stop'),
-                        tooltip: 'Stop audio',
-                        onPressed: _ttsService.stop,
-                        icon: const Icon(Icons.stop_circle_rounded),
-                      )
-                    : IconButton(
-                        key: const ValueKey('stop_off'),
-                        tooltip: 'Stop audio',
-                        onPressed: null,
-                        icon: const Icon(Icons.stop_circle_outlined),
-                      ),
+              IconButton(
+                tooltip: 'Stop audio',
+                onPressed: _ttsService.isBusy ? _ttsService.stop : null,
+                icon: Icon(
+                  _ttsService.isPlaying
+                      ? Icons.stop_circle_rounded
+                      : Icons.stop_circle_outlined,
+                ),
               ),
               IconButton(
                 tooltip: 'Clear conversation',
@@ -199,7 +281,6 @@ class _ConversationScreenState extends State<ConversationScreen> {
           body: SafeArea(
             child: Column(
               children: [
-                // ── Language pair & speaker selector ──
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                   child: Column(
@@ -209,7 +290,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
                         personBLanguage: widget.appState.personBLanguage,
                         onPersonAChanged: widget.appState.setPersonALanguage,
                         onPersonBChanged: widget.appState.setPersonBLanguage,
-                        onSwap: widget.appState.swapLanguages,
+                        onSwap: isPipelineBusy
+                            ? () {}
+                            : widget.appState.swapLanguages,
                       ),
                       const SizedBox(height: 10),
                       SegmentedButton<bool>(
@@ -230,7 +313,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                           ),
                         ],
                         selected: {_isPersonATurn},
-                        onSelectionChanged: _speechService.isBusy
+                        onSelectionChanged: isPipelineBusy
                             ? null
                             : (selection) {
                                 setState(() {
@@ -241,22 +324,17 @@ class _ConversationScreenState extends State<ConversationScreen> {
                     ],
                   ),
                 ),
-
-                // ── TTS status banner ──
                 TtsStatusBar(
                   ttsService: _ttsService,
                   onStop: _ttsService.stop,
                   onDismissError: _ttsService.resetError,
                 ),
-
-                // ── Speech recognition status banner ──
                 _SpeechStatusBanner(
                   service: _speechService,
                   onOpenSettings: _speechService.openSettings,
+                  onRetrySpeech: _startSpeechRecognition,
                   onDismiss: _speechService.resetState,
                 ),
-
-                // ── Conversation turns or empty state ──
                 Expanded(
                   child: turns.isEmpty
                       ? Center(
@@ -276,7 +354,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                                 ),
                                 const SizedBox(height: 12),
                                 Text(
-                                  'Ready for Turn-Based Speech Recognition',
+                                  'Ready for Two-Way Voice Translation',
                                   textAlign: TextAlign.center,
                                   style: theme.textTheme.titleMedium?.copyWith(
                                     fontWeight: FontWeight.w700,
@@ -285,17 +363,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
                                 const SizedBox(height: 8),
                                 Text(
                                   'Select who is speaking, then hold or tap the '
-                                  'microphone button below to speak a short sentence.',
+                                  'microphone button below. VAANI will recognize, '
+                                  'translate, and speak the translation aloud.',
                                   textAlign: TextAlign.center,
                                   style: theme.textTheme.bodyMedium?.copyWith(
                                     color: theme.colorScheme.onSurfaceVariant,
                                     height: 1.4,
                                   ),
-                                ),
-                                const SizedBox(height: 14),
-                                const StatusPill(
-                                  label: 'Translation: Not connected',
-                                  icon: Icons.link_off_rounded,
                                 ),
                               ],
                             ),
@@ -316,12 +390,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
                               isPersonA: turn.speakerLabel == 'Person A',
                               isPlayingAudio: isThisTurnPlaying,
                               onReplayAudio: () => _replayTurn(turn),
+                              onRetryTranslation: () =>
+                                  _retryTurnTranslation(turn),
                             );
                           },
                         ),
                 ),
-
-                // ── Push-to-talk footer ──
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
@@ -337,6 +411,8 @@ class _ConversationScreenState extends State<ConversationScreen> {
                     status: speechStatus,
                     activeSpeakerLabel: activeSpeaker,
                     activeLanguageName: activeLang.displayName,
+                    isBlockedByPlayback: _ttsService.isBusy,
+                    isTranslating: _isTranslating,
                     onPressStart: _startSpeechRecognition,
                     onPressEnd: _stopSpeechRecognition,
                   ),
@@ -350,17 +426,17 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 }
 
-// ── Speech status banner (unchanged from previous iteration) ──────────────────
-
 class _SpeechStatusBanner extends StatelessWidget {
   const _SpeechStatusBanner({
     required this.service,
     required this.onOpenSettings,
+    required this.onRetrySpeech,
     required this.onDismiss,
   });
 
   final SpeechRecognitionService service;
   final Future<bool> Function() onOpenSettings;
+  final VoidCallback onRetrySpeech;
   final VoidCallback onDismiss;
 
   @override
@@ -425,31 +501,9 @@ class _SpeechStatusBanner extends StatelessWidget {
     }
 
     if (status == SpeechRecognitionStatus.success) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        child: Card(
-          color: Colors.green.withValues(alpha: 0.08),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            child: Row(
-              children: [
-                const Icon(Icons.check_circle_outline,
-                    size: 18, color: Colors.green),
-                const SizedBox(width: 10),
-                const Expanded(child: Text('Speech recognized')),
-                IconButton(
-                  visualDensity: VisualDensity.compact,
-                  onPressed: onDismiss,
-                  icon: const Icon(Icons.close, size: 18),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
+      return const SizedBox.shrink();
     }
 
-    // Error state
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       child: Card(
@@ -473,12 +527,17 @@ class _SpeechStatusBanner extends StatelessWidget {
                   onPressed: onOpenSettings,
                   child: const Text('Settings'),
                 )
-              else
+              else ...[
+                TextButton(
+                  onPressed: onRetrySpeech,
+                  child: const Text('Retry'),
+                ),
                 IconButton(
                   visualDensity: VisualDensity.compact,
                   onPressed: onDismiss,
                   icon: const Icon(Icons.close, size: 18),
                 ),
+              ],
             ],
           ),
         ),

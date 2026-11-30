@@ -168,6 +168,31 @@ class SettingsScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 24),
                 Text(
+                  'Backend Connection',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: theme.colorScheme.primary,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: TextFormField(
+                      initialValue: appState.backendUrl,
+                      decoration: const InputDecoration(
+                        labelText: 'VAANI Backend URL',
+                        hintText: 'http://127.0.0.1:8000',
+                        border: OutlineInputBorder(),
+                      ),
+                      keyboardType: TextInputType.url,
+                      onFieldSubmitted: appState.setBackendUrl,
+                      onChanged: appState.setBackendUrl,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 24),
+                Text(
                   'About VAANI',
                   style: theme.textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.w700,
