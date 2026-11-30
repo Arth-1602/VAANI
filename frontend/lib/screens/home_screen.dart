@@ -11,29 +11,102 @@ import 'conversation_screen.dart';
 import 'object_recognition_screen.dart';
 import 'settings_screen.dart';
 
-class HomeScreen extends StatelessWidget {
+enum _BackendHealth { checking, connected, unreachable }
+
+class HomeScreen extends StatefulWidget {
   const HomeScreen({
     super.key,
     required this.appState,
     this.speechService,
     this.ttsService,
     this.apiClient,
+    this.checkBackendOnInit = true,
   });
 
   final VaaniAppState appState;
   final SpeechRecognitionService? speechService;
   final TtsService? ttsService;
   final ApiClient? apiClient;
+  final bool checkBackendOnInit;
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  late final ApiClient _apiClient;
+  _BackendHealth _health = _BackendHealth.checking;
+  String? _healthDetail;
+
+  @override
+  void initState() {
+    super.initState();
+    _apiClient = widget.apiClient ??
+        ApiClient(baseUrl: widget.appState.backendUrl);
+    if (widget.checkBackendOnInit) {
+      _checkBackendHealth();
+    } else {
+      _health = _BackendHealth.unreachable;
+    }
+  }
+
+  Future<void> _checkBackendHealth() async {
+    setState(() {
+      _health = _BackendHealth.checking;
+      _healthDetail = null;
+    });
+    _apiClient.updateBaseUrl(widget.appState.backendUrl);
+    try {
+      final data = await _apiClient.checkHealth();
+      if (!mounted) return;
+      final langs = (data['supported_languages'] as List?)?.join(', ') ?? 'hi, en';
+      setState(() {
+        _health = _BackendHealth.connected;
+        _healthDetail = 'Connected (${_apiClient.baseUrl}) • Languages: $langs';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _health = _BackendHealth.unreachable;
+        _healthDetail =
+            'Backend unreachable at ${_apiClient.baseUrl}. Start FastAPI or update URL in Settings.';
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
     return ListenableBuilder(
-      listenable: appState,
+      listenable: widget.appState,
       builder: (context, _) {
         final pairText =
-            '${appState.personALanguage.displayName} ↔ ${appState.personBLanguage.displayName}';
+            '${widget.appState.personALanguage.displayName} ↔ ${widget.appState.personBLanguage.displayName}';
+
+        final StatusPill healthPill;
+        switch (_health) {
+          case _BackendHealth.checking:
+            healthPill = const StatusPill(
+              label: 'Checking backend...',
+              icon: Icons.sync_rounded,
+            );
+          case _BackendHealth.connected:
+            healthPill = StatusPill(
+              label: 'Backend: Connected',
+              icon: Icons.check_circle_outline,
+              foregroundColor: theme.colorScheme.secondary,
+              backgroundColor:
+                  theme.colorScheme.secondary.withValues(alpha: 0.1),
+            );
+          case _BackendHealth.unreachable:
+            healthPill = StatusPill(
+              label: 'Backend: Offline',
+              icon: Icons.cloud_off_rounded,
+              foregroundColor: theme.colorScheme.error,
+              backgroundColor: theme.colorScheme.error.withValues(alpha: 0.1),
+            );
+        }
 
         return Scaffold(
           appBar: AppBar(
@@ -45,7 +118,8 @@ class HomeScreen extends StatelessWidget {
                 onPressed: () {
                   Navigator.of(context).push(
                     MaterialPageRoute<void>(
-                      builder: (_) => SettingsScreen(appState: appState),
+                      builder: (_) =>
+                          SettingsScreen(appState: widget.appState),
                     ),
                   );
                 },
@@ -75,7 +149,8 @@ class HomeScreen extends StatelessWidget {
                       onTap: () {
                         Navigator.of(context).push(
                           MaterialPageRoute<void>(
-                            builder: (_) => SettingsScreen(appState: appState),
+                            builder: (_) =>
+                                SettingsScreen(appState: widget.appState),
                           ),
                         );
                       },
@@ -109,7 +184,8 @@ class HomeScreen extends StatelessWidget {
                                   const SizedBox(height: 2),
                                   Text(
                                     pairText,
-                                    style: theme.textTheme.titleMedium?.copyWith(
+                                    style:
+                                        theme.textTheme.titleMedium?.copyWith(
                                       fontWeight: FontWeight.w700,
                                     ),
                                   ),
@@ -118,7 +194,7 @@ class HomeScreen extends StatelessWidget {
                             ),
                             IconButton(
                               tooltip: 'Swap languages',
-                              onPressed: appState.swapLanguages,
+                              onPressed: widget.appState.swapLanguages,
                               icon: const Icon(Icons.swap_horiz_rounded),
                             ),
                           ],
@@ -132,10 +208,10 @@ class HomeScreen extends StatelessWidget {
                       Navigator.of(context).push(
                         MaterialPageRoute<void>(
                           builder: (_) => ConversationScreen(
-                            appState: appState,
-                            speechService: speechService,
-                            ttsService: ttsService,
-                            apiClient: apiClient,
+                            appState: widget.appState,
+                            speechService: widget.speechService,
+                            ttsService: widget.ttsService,
+                            apiClient: widget.apiClient,
                           ),
                         ),
                       );
@@ -148,8 +224,9 @@ class HomeScreen extends StatelessWidget {
                     onPressed: () {
                       Navigator.of(context).push(
                         MaterialPageRoute<void>(
-                          builder: (_) =>
-                              ObjectRecognitionScreen(appState: appState),
+                          builder: (_) => ObjectRecognitionScreen(
+                            appState: widget.appState,
+                          ),
                         ),
                       );
                     },
@@ -166,22 +243,26 @@ class HomeScreen extends StatelessWidget {
                           Row(
                             children: [
                               Text(
-                                'MVP Status',
+                                'System Readiness',
                                 style: theme.textTheme.titleSmall?.copyWith(
                                   fontWeight: FontWeight.w700,
                                 ),
                               ),
                               const Spacer(),
-                              const StatusPill(
-                                label: 'AI Pipeline: Not connected',
-                                icon: Icons.link_off_rounded,
+                              healthPill,
+                              const SizedBox(width: 4),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                tooltip: 'Refresh backend status',
+                                onPressed: _checkBackendHealth,
+                                icon: const Icon(Icons.refresh_rounded, size: 18),
                               ),
                             ],
                           ),
-                          const SizedBox(height: 10),
+                          const SizedBox(height: 8),
                           Text(
-                            'UI navigation and controls are ready. Speech recognition, '
-                            'translation, TTS, and camera AI models will be connected next.',
+                            _healthDetail ??
+                                'Checking connection to ${_apiClient.baseUrl}...',
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant,
                               height: 1.4,

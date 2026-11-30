@@ -159,14 +159,31 @@ void main() {
     });
   });
 
-  testWidgets('Home screen branding and navigation', (
+  testWidgets('Home screen branding, backend health check, and navigation', (
     WidgetTester tester,
   ) async {
-    await tester.pumpWidget(VaaniApp());
+    final mockHealthHttp = MockClient((request) async {
+      return http.Response(
+        jsonEncode({
+          'status': 'ok',
+          'app_name': 'VAANI Backend',
+          'version': '0.1.0',
+          'environment': 'development',
+          'supported_languages': ['hi', 'en'],
+        }),
+        200,
+      );
+    });
+
+    await tester.pumpWidget(
+      VaaniApp(apiClient: ApiClient(client: mockHealthHttp)),
+    );
+    await tester.pumpAndSettle();
 
     expect(find.text(AppConstants.appName), findsWidgets);
     expect(find.text(AppConstants.tagline), findsOneWidget);
     expect(find.text('Hindi ↔ English'), findsOneWidget);
+    expect(find.text('Backend: Connected'), findsOneWidget);
 
     await tester.tap(find.byTooltip('Swap languages'));
     await tester.pumpAndSettle();
@@ -301,6 +318,9 @@ void main() {
       int attempts = 0;
 
       final mockHttp = MockClient((request) async {
+        if (request.url.path == '/health') {
+          return http.Response(jsonEncode({'status': 'ok'}), 200);
+        }
         attempts += 1;
         if (attempts == 1) {
           return http.Response(
